@@ -1,0 +1,129 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<link rel="stylesheet" href="xterm.css">
+<style>
+  html, body { margin: 0; height: 100%; background: __WINDOW_SURFACE__; overflow: hidden; }
+  #t { height: 100%; box-sizing: border-box; padding: 12px 16px 10px 16px; }
+  .xterm .xterm-viewport { background-color: transparent !important; }
+  .xterm-viewport::-webkit-scrollbar { width: 10px; height: 10px; }
+  .xterm-viewport::-webkit-scrollbar-thumb {
+    background: __SCROLLBAR__;
+    border-radius: 999px;
+  }
+  .xterm-viewport::-webkit-scrollbar-track { background: transparent; }
+</style>
+<!-- QWEBCHANNEL_SCRIPT -->
+<script src="xterm.js"></script>
+<script src="addon-fit.js"></script>
+</head>
+<body>
+<div id="t"></div>
+<script>
+  const term = new Terminal({
+    fontFamily: __TERMINAL_FONT_FAMILY__, fontSize: __TERMINAL_FONT_SIZE__,
+    cursorBlink: true, cursorStyle: 'bar', cursorWidth: 2,
+    allowProposedApi: true,
+    theme: { background: '__WINDOW_SURFACE__', foreground: '__FOREGROUND__',
+             cursor: '__CURSOR__', selectionBackground: '__SELECTION__' }
+  });
+  window.term = term;
+  const fitAddon = new FitAddon.FitAddon();
+  term.loadAddon(fitAddon);
+  const el = document.getElementById('t');
+  term.open(el);
+  let bridge = null;
+
+  let fitTimer = null;
+  function doFit() {
+    if (!el.offsetWidth || !el.offsetHeight) return;
+    if (fitTimer) clearTimeout(fitTimer);
+    fitTimer = setTimeout(() => {
+      fitTimer = null;
+      fitAddon.fit();
+      if (bridge) bridge.resizeTerm(term.cols, term.rows);
+    }, 50);
+  }
+  window.doFit = doFit;
+  window.getText = function () {
+    const b = term.buffer.active, out = [];
+    for (let i = 0; i < b.length; i++) out.push(b.getLine(i).translateToString(true));
+    return out.join('\n').replace(/\s+$/, '') + '\n';
+  };
+
+  const linkPattern = /(https?:\/\/[^\s"'<>]+|(?:~?\.{0,2}\/|\/)?[\w@%+=:,.\/-]+\.(?:[A-Za-z0-9]+)(?::\d+){0,2})/g;
+  term.registerLinkProvider({
+    provideLinks(y, callback) {
+      const line = term.buffer.active.getLine(y - 1);
+      if (!line) { callback(undefined); return; }
+      const text = line.translateToString(true), links = [];
+      linkPattern.lastIndex = 0;
+      let m;
+      while ((m = linkPattern.exec(text)) !== null) {
+        const value = m[0].replace(/[.,;:]+$/, '');
+        if (!value) continue;
+        links.push({
+          range: { start: { x: m.index + 1, y: y }, end: { x: m.index + value.length, y: y } },
+          text: value,
+          activate: (_event, value) => bridge && bridge.openLink(value)
+        });
+      }
+      callback(links.length ? links : undefined);
+    }
+  });
+
+  let searchHits = [], searchIndex = -1;
+  function collectHits(query) {
+    const b = term.buffer.active, hits = [], needle = query.toLowerCase();
+    for (let row = 0; row < b.length; row++) {
+      const line = b.getLine(row);
+      if (!line) continue;
+      const hay = line.translateToString(true).toLowerCase();
+      let at = 0;
+      while ((at = hay.indexOf(needle, at)) >= 0) {
+        hits.push({ row: row, column: at, length: query.length });
+        at += Math.max(1, needle.length);
+      }
+    }
+    return hits;
+  }
+  function focusHit() {
+    if (!searchHits.length || searchIndex < 0) return 0;
+    const hit = searchHits[searchIndex];
+    term.select(hit.column, hit.row, hit.length);
+    term.scrollToLine(hit.row);
+    return searchHits.length;
+  }
+  function searchBuffer(query, backwards) {
+    if (!query) {
+      searchHits = []; searchIndex = -1; term.clearSelection();
+      return 0;
+    }
+    searchHits = collectHits(query);
+    searchIndex = searchHits.length ? (backwards ? searchHits.length - 1 : 0) : -1;
+    return focusHit();
+  }
+  function searchNext(backwards) {
+    if (!searchHits.length) return 0;
+    searchIndex = (searchIndex + (backwards ? -1 : 1) + searchHits.length) % searchHits.length;
+    return focusHit();
+  }
+  window.searchBuffer = searchBuffer;
+  window.searchNext = searchNext;
+
+  new QWebChannel(qt.webChannelTransport, ch => {
+    bridge = ch.objects.bridge;
+    bridge.output.connect(b64 => {
+      const s = atob(b64), u = new Uint8Array(s.length);
+      for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i);
+      term.write(u);
+    });
+    term.onData(d => bridge.sendInput(d));
+    term.onSelectionChange(() => bridge.notifySelection(term.getSelection()));
+    doFit();
+    bridge.viewReady();
+    term.focus();
+  });
+  window.addEventListener('resize', doFit);
+  new ResizeObserver(doFit).observe(el);
+</script>
+</body></html>
