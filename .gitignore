@@ -6,3 +6,7 @@ __pycache__/
 dist/
 build/
 *.egg-info/
+.ran/
+uv.lock
+docs/
+ramaterm_*.md
